@@ -1,0 +1,18 @@
+[package]
+name = "ycf"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ycf-client = { path = "../ycf-client" }
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tabled = "0.17"
+dirs = "6"
+dialoguer = "0.11"
+colored = "3"
+reqwest = { version = "0.12", default-features = false }
+url = "2"
