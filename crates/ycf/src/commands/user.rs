@@ -1077,7 +1077,7 @@ impl UserCommand {
         match self {
             Self::GetCurrent(args) => {
                 let result = client.user_get_current().await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_value(&result, args.json);
                 Ok(())
             }
             Self::SearchRunJobs(args) => {
@@ -1388,13 +1388,15 @@ impl UserCommand {
                 Ok(())
             }
             Self::Search(args) => {
+                let json = args.json;
                 let result = client.user_search(args.q.clone(), args.uid.clone(), args.sort.clone(), Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                let data = result.get("data").unwrap_or(&result);
+                crate::output::print_list(data, json, &["login", "full_name", "email"]);
                 Ok(())
             }
             Self::Get(args) => {
                 let result = client.user_get(&args.username).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_value(&result, args.json);
                 Ok(())
             }
             Self::ListActivityFeeds(args) => {

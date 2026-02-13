@@ -2980,14 +2980,17 @@ impl RepositoryCommand {
                 Ok(())
             }
             Self::Search(args) => {
+                let json = args.json;
                 let result = client.repo_search(args.q.clone(), Some(args.topic), Some(args.include_desc), args.uid.clone(), args.priority_owner_id.clone(), args.team_id.clone(), args.starred_by.clone(), Some(args.private), Some(args.is_private), Some(args.template), Some(args.archived), args.mode.clone(), Some(args.exclusive), args.sort.clone(), args.order.clone(), Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                let data = result.get("data").unwrap_or(&result);
+                crate::output::print_list(data, json, &["full_name", "description", "stars_count", "html_url"]);
                 Ok(())
             }
             Self::Get(args) => {
+                let json = args.json;
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.repo_get(owner, repo_name).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_value(&result, json);
                 Ok(())
             }
             Self::Delete(args) => {
@@ -3155,9 +3158,10 @@ impl RepositoryCommand {
                 Ok(())
             }
             Self::ListBranches(args) => {
+                let json = args.json;
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.repo_list_branches(owner, repo_name, Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_list(&result, json, &["name", "protected"]);
                 Ok(())
             }
             Self::CreateBranch(args) => {
@@ -3560,9 +3564,22 @@ impl RepositoryCommand {
                 Ok(())
             }
             Self::ListPullRequests(args) => {
+                let json = args.json;
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.repo_list_pull_requests(owner, repo_name, args.state.clone(), args.sort.clone(), args.milestone.clone(), args.labels.as_ref().map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect()), args.poster.clone(), Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else if let Some(arr) = result.as_array() {
+                    let rows: Vec<Vec<String>> = arr.iter().map(|pr| {
+                        vec![
+                            pr.get("number").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_default(),
+                            pr.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            pr.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            pr.get("user").and_then(|u| u.get("login")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        ]
+                    }).collect();
+                    crate::output::print_table(&["#", "TITLE", "STATE", "AUTHOR"], rows);
+                }
                 Ok(())
             }
             Self::CreatePullRequest(args) => {
@@ -3585,9 +3602,10 @@ impl RepositoryCommand {
                 Ok(())
             }
             Self::GetPullRequest(args) => {
+                let json = args.json;
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.repo_get_pull_request(owner, repo_name, args.index).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_value(&result, json);
                 Ok(())
             }
             Self::EditPullRequest(args) => {

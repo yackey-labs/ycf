@@ -160,8 +160,22 @@ impl NotificationCommand {
     pub async fn execute(self, client: &ForgejoClient) -> Result<(), Box<dyn std::error::Error>> {
         match self {
             Self::GetList(args) => {
+                let json = args.json;
                 let result = client.notify_get_list(Some(args.all), args.status_types.as_ref().map(|s| s.split(',').map(|x| x.trim().to_string()).collect()), args.subject_type.as_ref().map(|s| s.split(',').map(|x| x.trim().to_string()).collect()), args.since.clone(), args.before.clone(), Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else if let Some(arr) = result.as_array() {
+                    let rows: Vec<Vec<String>> = arr.iter().map(|n| {
+                        vec![
+                            n.get("id").and_then(|v| v.as_i64()).map(|i| i.to_string()).unwrap_or_default(),
+                            n.get("repository").and_then(|r| r.get("full_name")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            n.get("subject").and_then(|s| s.get("title")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            n.get("subject").and_then(|s| s.get("type")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            n.get("updated_at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        ]
+                    }).collect();
+                    crate::output::print_table(&["ID", "REPOSITORY", "SUBJECT", "TYPE", "UPDATED"], rows);
+                }
                 Ok(())
             }
             Self::ReadList(args) => {
@@ -171,12 +185,12 @@ impl NotificationCommand {
             }
             Self::NewAvailable(args) => {
                 let result = client.notify_new_available().await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_value(&result, args.json);
                 Ok(())
             }
             Self::GetThread(args) => {
                 let result = client.notify_get_thread(args.id).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_value(&result, args.json);
                 Ok(())
             }
             Self::ReadThread(args) => {
@@ -185,9 +199,23 @@ impl NotificationCommand {
                 Ok(())
             }
             Self::GetRepoList(args) => {
+                let json = args.json;
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.notify_get_repo_list(owner, repo_name, Some(args.all), args.status_types.as_ref().map(|s| s.split(',').map(|x| x.trim().to_string()).collect()), args.subject_type.as_ref().map(|s| s.split(',').map(|x| x.trim().to_string()).collect()), args.since.clone(), args.before.clone(), Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else if let Some(arr) = result.as_array() {
+                    let rows: Vec<Vec<String>> = arr.iter().map(|n| {
+                        vec![
+                            n.get("id").and_then(|v| v.as_i64()).map(|i| i.to_string()).unwrap_or_default(),
+                            n.get("repository").and_then(|r| r.get("full_name")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            n.get("subject").and_then(|s| s.get("title")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            n.get("subject").and_then(|s| s.get("type")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            n.get("updated_at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        ]
+                    }).collect();
+                    crate::output::print_table(&["ID", "REPOSITORY", "SUBJECT", "TYPE", "UPDATED"], rows);
+                }
                 Ok(())
             }
             Self::ReadRepoList(args) => {

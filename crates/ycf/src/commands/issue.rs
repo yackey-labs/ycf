@@ -1229,14 +1229,42 @@ impl IssueCommand {
     pub async fn execute(self, client: &ForgejoClient) -> Result<(), Box<dyn std::error::Error>> {
         match self {
             Self::SearchIssues(args) => {
+                let json = args.json;
                 let result = client.issue_search_issues(args.state.clone(), args.labels.clone(), args.milestones.clone(), args.q.clone(), args.priority_repo_id.clone(), args.type_.clone(), args.since.clone(), args.before.clone(), Some(args.assigned), Some(args.created), Some(args.mentioned), Some(args.review_requested), Some(args.reviewed), args.owner.clone(), args.team.clone(), Some(args.page), Some(args.limit), args.sort.clone()).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else if let Some(arr) = result.as_array() {
+                    let rows: Vec<Vec<String>> = arr.iter().map(|issue| {
+                        vec![
+                            issue.get("number").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_default(),
+                            issue.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            issue.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            issue.get("labels").and_then(|v| v.as_array()).map(|arr| arr.iter().filter_map(|l| l.get("name").and_then(|n| n.as_str())).collect::<Vec<_>>().join(",")).unwrap_or_default(),
+                            issue.get("assignee").and_then(|u| u.get("login")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        ]
+                    }).collect();
+                    crate::output::print_table(&["#", "TITLE", "STATE", "LABELS", "ASSIGNEE"], rows);
+                }
                 Ok(())
             }
             Self::ListIssues(args) => {
+                let json = args.json;
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.issue_list_issues(owner, repo_name, args.state.clone(), args.labels.clone(), args.q.clone(), args.type_.clone(), args.milestones.clone(), args.since.clone(), args.before.clone(), args.created_by.clone(), args.assigned_by.clone(), args.mentioned_by.clone(), Some(args.page), Some(args.limit), args.sort.clone()).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else if let Some(arr) = result.as_array() {
+                    let rows: Vec<Vec<String>> = arr.iter().map(|issue| {
+                        vec![
+                            issue.get("number").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_default(),
+                            issue.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            issue.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            issue.get("labels").and_then(|v| v.as_array()).map(|arr| arr.iter().filter_map(|l| l.get("name").and_then(|n| n.as_str())).collect::<Vec<_>>().join(",")).unwrap_or_default(),
+                            issue.get("assignee").and_then(|u| u.get("login")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        ]
+                    }).collect();
+                    crate::output::print_table(&["#", "TITLE", "STATE", "LABELS", "ASSIGNEE"], rows);
+                }
                 Ok(())
             }
             Self::CreateIssue(args) => {
@@ -1323,9 +1351,10 @@ impl IssueCommand {
                 Ok(())
             }
             Self::GetIssue(args) => {
+                let json = args.json;
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.issue_get_issue(owner, repo_name, args.index).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_value(&result, json);
                 Ok(())
             }
             Self::Delete(args) => {

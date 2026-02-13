@@ -222,7 +222,7 @@ impl MiscCommand {
             }
             Self::GetVersion(args) => {
                 let result = client.get_version().await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_value(&result, args.json);
                 Ok(())
             }
         }

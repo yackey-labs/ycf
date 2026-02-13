@@ -1037,8 +1037,9 @@ impl OrganizationCommand {
                 Ok(())
             }
             Self::GetAll(args) => {
+                let json = args.json;
                 let result = client.org_get_all(Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_list(&result, json, &["name", "full_name", "description"]);
                 Ok(())
             }
             Self::Create(args) => {
@@ -1049,7 +1050,7 @@ impl OrganizationCommand {
             }
             Self::Get(args) => {
                 let result = client.org_get(&args.org).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_value(&result, args.json);
                 Ok(())
             }
             Self::Delete(args) => {
@@ -1274,8 +1275,9 @@ impl OrganizationCommand {
                 Ok(())
             }
             Self::ListTeams(args) => {
+                let json = args.json;
                 let result = client.org_list_teams(&args.org, Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_list(&result, json, &["id", "name", "permission", "units"]);
                 Ok(())
             }
             Self::CreateTeam(args) => {
