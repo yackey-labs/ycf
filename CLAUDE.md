@@ -32,7 +32,10 @@ ycf/
 |---------|---------|
 | `cargo build --workspace` | Build everything |
 | `cargo clippy --workspace` | Lint check |
+| `./install.sh` | Build and install `ycf` binary to `~/.cargo/bin` |
 | `python3 codegen/generate.py` | Regenerate models, API methods, and commands from spec |
+
+**Important:** After building or making changes, always run `./install.sh` to keep the locally installed `ycf` binary up to date.
 
 ## Codegen Approach
 
@@ -49,7 +52,8 @@ Generated files have an `// Auto-generated` header comment. You can edit generat
 1. Update `swagger.v1.json` with the new/changed spec
 2. Run `python3 codegen/generate.py`
 3. Build: `cargo build --workspace`
-4. Optionally polish the generated command output in `crates/ycf/src/commands/`
+4. Install: `./install.sh`
+5. Optionally polish the generated command output in `crates/ycf/src/commands/`
 
 ## Authentication
 
