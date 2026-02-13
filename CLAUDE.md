@@ -63,3 +63,4 @@ Config is stored at `~/.config/ycf/config.toml`. The `YCF_TOKEN` environment var
 ## CI
 
 Forgejo Actions CI runs on push to `main` and on PRs: builds the workspace and runs clippy with `-D warnings`.
+# ycf
