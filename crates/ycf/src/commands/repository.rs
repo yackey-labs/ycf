@@ -34,6 +34,9 @@ pub enum RepositoryCommand {
     /// Get an action run
     #[command(name = "action-run")]
     ActionRun(ActionRunArgs),
+    /// Fetch action run logs via kubectl (reads from Forgejo server pod)
+    #[command(name = "action-logs")]
+    ActionLogs(ActionLogsArgs),
     /// List an repo's actions secrets
     #[command(name = "list-actions-secrets")]
     ListActionsSecrets(ListActionsSecretsArgs),
@@ -712,12 +715,29 @@ pub struct ListActionRunsArgs {
 #[derive(Args)]
 pub struct ActionRunArgs {
     /// Repository (owner/repo)
-    pub repo: Option<String>,
+    pub repo: String,
     /// id of the action run
     pub run_id: i64,
     /// Output as JSON
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Args)]
+pub struct ActionLogsArgs {
+    /// Repository (owner/repo)
+    pub repo: String,
+    /// Task ID (from list-action-tasks, the "id" column)
+    pub task_id: i64,
+    /// Forgejo pod namespace
+    #[arg(long, default_value = "forgejo")]
+    pub namespace: String,
+    /// Forgejo pod label selector
+    #[arg(long, default_value = "app.kubernetes.io/name=forgejo")]
+    pub pod_selector: String,
+    /// Only show last N lines
+    #[arg(long)]
+    pub tail: Option<usize>,
 }
 
 #[derive(Args)]
@@ -3009,89 +3029,298 @@ impl RepositoryCommand {
             Self::SearchRunJobs(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.repo_search_run_jobs(owner, repo_name, args.labels.clone()).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                crate::output::print_json(&result);
                 Ok(())
             }
             Self::GetRunnerRegistrationToken(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.repo_get_runner_registration_token(owner, repo_name).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if args.json {
+                    crate::output::print_json(&result);
+                } else if let Some(token) = result.get("token").and_then(|t| t.as_str()) {
+                    println!("{token}");
+                } else {
+                    crate::output::print_json(&result);
+                }
                 Ok(())
             }
             Self::ListActionRuns(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.list_action_runs(owner, repo_name, Some(args.page), Some(args.limit), args.event.as_ref().map(|s| s.split(',').map(|x| x.trim().to_string()).collect()), args.status.as_ref().map(|s| s.split(',').map(|x| x.trim().to_string()).collect()), args.run_number.clone(), args.head_sha.clone()).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if args.json {
+                    crate::output::print_json(&result);
+                } else if let Some(runs) = result.get("workflow_runs").and_then(|r| r.as_array()) {
+                    if runs.is_empty() {
+                        println!("No action runs found.");
+                    } else {
+                        let rows: Vec<Vec<String>> = runs.iter().map(|r| {
+                            let status = r.get("status").and_then(|s| s.as_str()).unwrap_or("");
+                            let status_icon = match status {
+                                "success" => "\u{2713}",
+                                "failure" => "\u{2717}",
+                                "running" | "waiting" => "\u{25cb}",
+                                _ => "?",
+                            };
+                            let duration_ns = r.get("duration").and_then(|d| d.as_i64()).unwrap_or(0);
+                            let duration_s = duration_ns / 1_000_000_000;
+                            let duration_str = if duration_s >= 60 {
+                                format!("{}m{}s", duration_s / 60, duration_s % 60)
+                            } else {
+                                format!("{}s", duration_s)
+                            };
+                            vec![
+                                format!("{} {}", status_icon, status),
+                                r.get("id").and_then(|v| v.as_i64()).map(|v| v.to_string()).unwrap_or_default(),
+                                r.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                r.get("workflow_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                r.get("prettyref").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                duration_str,
+                                r.get("commit_sha").and_then(|v| v.as_str()).map(|s| s[..7.min(s.len())].to_string()).unwrap_or_default(),
+                            ]
+                        }).collect();
+                        crate::output::print_table(&["STATUS", "ID", "TITLE", "WORKFLOW", "REF", "DURATION", "SHA"], rows);
+                    }
+                } else {
+                    crate::output::print_json(&result);
+                }
                 Ok(())
             }
             Self::ActionRun(args) => {
-                let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
+                let (owner, repo_name) = crate::commands::parse_repo_arg(Some(&args.repo))?;
                 let result = client.action_run(owner, repo_name, args.run_id).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if args.json {
+                    crate::output::print_json(&result);
+                } else {
+                    let status = result.get("status").and_then(|s| s.as_str()).unwrap_or("unknown");
+                    let status_icon = match status {
+                        "success" => "\u{2713}",
+                        "failure" => "\u{2717}",
+                        "running" | "waiting" => "\u{25cb}",
+                        _ => "?",
+                    };
+                    let duration_ns = result.get("duration").and_then(|d| d.as_i64()).unwrap_or(0);
+                    let duration_s = duration_ns / 1_000_000_000;
+                    let duration_str = if duration_s >= 60 {
+                        format!("{}m{}s", duration_s / 60, duration_s % 60)
+                    } else {
+                        format!("{}s", duration_s)
+                    };
+                    let title = result.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                    let workflow = result.get("workflow_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let prettyref = result.get("prettyref").and_then(|v| v.as_str()).unwrap_or("");
+                    let sha = result.get("commit_sha").and_then(|v| v.as_str()).map(|s| &s[..7.min(s.len())]).unwrap_or("");
+                    let event = result.get("trigger_event").and_then(|v| v.as_str()).unwrap_or("");
+                    let trigger_user = result.get("trigger_user").and_then(|u| u.get("login")).and_then(|l| l.as_str()).unwrap_or("");
+                    let started = result.get("started").and_then(|v| v.as_str()).unwrap_or("");
+                    let stopped = result.get("stopped").and_then(|v| v.as_str()).unwrap_or("");
+                    let html_url = result.get("html_url").and_then(|v| v.as_str()).unwrap_or("");
+                    let run_id = result.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+
+                    println!("{status_icon} Run #{run_id}: {title}");
+                    println!("  Status:    {status}");
+                    println!("  Workflow:  {workflow}");
+                    println!("  Ref:       {prettyref} ({sha})");
+                    println!("  Event:     {event} by {trigger_user}");
+                    println!("  Duration:  {duration_str}");
+                    println!("  Started:   {started}");
+                    if !stopped.is_empty() && stopped != "0001-01-01T00:00:00Z" {
+                        println!("  Stopped:   {stopped}");
+                    }
+                    if !html_url.is_empty() {
+                        println!("  URL:       {html_url}");
+                    }
+                    println!();
+                    println!("  Tip: Use 'ycf repo list-action-tasks {owner}/{repo_name}' to find task IDs,");
+                    println!("  then 'ycf repo action-logs {owner}/{repo_name} <TASK_ID>' to view logs.");
+                }
+                Ok(())
+            }
+            Self::ActionLogs(args) => {
+                let (owner, repo_name) = crate::commands::parse_repo_arg(Some(&args.repo))?;
+                let task_id = args.task_id;
+                let hex_suffix = format!("{:02x}", (task_id & 0xFF) as u8);
+                let log_path = format!("/data/actions_log/{owner}/{repo_name}/{hex_suffix}/{task_id}.log.zst");
+
+                // Find the forgejo pod
+                let pod_output = std::process::Command::new("kubectl")
+                    .args(["-n", &args.namespace, "get", "pods", "-l", &args.pod_selector,
+                           "-o", "jsonpath={.items[0].metadata.name}"])
+                    .output()
+                    .map_err(|e| format!("Failed to run kubectl: {e}"))?;
+                if !pod_output.status.success() {
+                    let err = String::from_utf8_lossy(&pod_output.stderr);
+                    return Err(format!("kubectl get pods failed: {err}").into());
+                }
+                let pod_name = String::from_utf8_lossy(&pod_output.stdout).trim().to_string();
+                if pod_name.is_empty() {
+                    return Err(format!("No Forgejo pod found with selector '{}'", args.pod_selector).into());
+                }
+
+                // Copy the zst file from the pod
+                let tmp_zst = format!("/tmp/ycf-{task_id}.log.zst");
+                let tmp_log = format!("/tmp/ycf-{task_id}.log");
+                let cp_output = std::process::Command::new("kubectl")
+                    .args(["-n", &args.namespace, "cp",
+                           &format!("{pod_name}:{log_path}"), &tmp_zst, "-c", "forgejo"])
+                    .stderr(std::process::Stdio::piped())
+                    .output()
+                    .map_err(|e| format!("Failed to run kubectl cp: {e}"))?;
+                let cp_status = cp_output.status;
+                if !cp_status.success() {
+                    return Err(format!("Failed to copy log file. Task ID {task_id} may not exist.\n  Expected path: {log_path}").into());
+                }
+
+                // Decompress with zstd
+                let zstd_status = std::process::Command::new("zstd")
+                    .args(["-d", &tmp_zst, "-o", &tmp_log, "-f", "-q"])
+                    .status()
+                    .map_err(|e| format!("Failed to run zstd: {e}. Is zstd installed?"))?;
+                if !zstd_status.success() {
+                    return Err("Failed to decompress log file".into());
+                }
+
+                // Read and print the log
+                let content = std::fs::read_to_string(&tmp_log)
+                    .map_err(|e| format!("Failed to read log: {e}"))?;
+                let lines: Vec<&str> = content.lines().collect();
+                let start = if let Some(tail) = args.tail {
+                    lines.len().saturating_sub(tail)
+                } else {
+                    0
+                };
+                for line in &lines[start..] {
+                    println!("{line}");
+                }
+
+                // Cleanup
+                let _ = std::fs::remove_file(&tmp_zst);
+                let _ = std::fs::remove_file(&tmp_log);
+
                 Ok(())
             }
             Self::ListActionsSecrets(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.repo_list_actions_secrets(owner, repo_name, Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if args.json {
+                    crate::output::print_json(&result);
+                } else if let Some(arr) = result.as_array() {
+                    if arr.is_empty() {
+                        println!("No secrets found.");
+                    } else {
+                        let rows: Vec<Vec<String>> = arr.iter().map(|s| vec![
+                            s.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            s.get("created_at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        ]).collect();
+                        crate::output::print_table(&["NAME", "CREATED"], rows);
+                    }
+                } else {
+                    crate::output::print_json(&result);
+                }
                 Ok(())
             }
             Self::UpdateRepoSecret(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let body = args.body.map(|b| serde_json::from_str(&b)).transpose()?;
-                let result = client.update_repo_secret(owner, repo_name, &args.secretname, body).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                let _result = client.update_repo_secret(owner, repo_name, &args.secretname, body).await?;
+                println!("Secret '{}' updated.", args.secretname);
                 Ok(())
             }
             Self::DeleteRepoSecret(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
-                let result = client.delete_repo_secret(owner, repo_name, &args.secretname).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                let _result = client.delete_repo_secret(owner, repo_name, &args.secretname).await?;
+                println!("Secret '{}' deleted.", args.secretname);
                 Ok(())
             }
             Self::ListActionTasks(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.list_action_tasks(owner, repo_name, Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if args.json {
+                    crate::output::print_json(&result);
+                } else if let Some(tasks) = result.get("workflow_runs").and_then(|r| r.as_array()) {
+                    if tasks.is_empty() {
+                        println!("No action tasks found.");
+                    } else {
+                        let rows: Vec<Vec<String>> = tasks.iter().map(|t| {
+                            let status = t.get("status").and_then(|s| s.as_str()).unwrap_or("");
+                            let status_icon = match status {
+                                "success" => "\u{2713}",
+                                "failure" => "\u{2717}",
+                                "running" | "waiting" => "\u{25cb}",
+                                _ => "?",
+                            };
+                            vec![
+                                format!("{} {}", status_icon, status),
+                                t.get("id").and_then(|v| v.as_i64()).map(|v| v.to_string()).unwrap_or_default(),
+                                t.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                t.get("display_title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                t.get("workflow_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                t.get("run_number").and_then(|v| v.as_i64()).map(|v| v.to_string()).unwrap_or_default(),
+                            ]
+                        }).collect();
+                        crate::output::print_table(&["STATUS", "ID", "JOB", "TITLE", "WORKFLOW", "RUN#"], rows);
+                    }
+                } else {
+                    crate::output::print_json(&result);
+                }
                 Ok(())
             }
             Self::GetRepoVariablesList(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.get_repo_variables_list(owner, repo_name, Some(args.page), Some(args.limit)).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if args.json {
+                    crate::output::print_json(&result);
+                } else if let Some(arr) = result.as_array() {
+                    if arr.is_empty() {
+                        println!("No variables found.");
+                    } else {
+                        let rows: Vec<Vec<String>> = arr.iter().map(|v| vec![
+                            v.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            v.get("data").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        ]).collect();
+                        crate::output::print_table(&["NAME", "VALUE"], rows);
+                    }
+                } else {
+                    crate::output::print_json(&result);
+                }
                 Ok(())
             }
             Self::GetRepoVariable(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let result = client.get_repo_variable(owner, repo_name, &args.variablename).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                if args.json {
+                    crate::output::print_json(&result);
+                } else {
+                    let name = result.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let data = result.get("data").and_then(|v| v.as_str()).unwrap_or("");
+                    println!("{name}={data}");
+                }
                 Ok(())
             }
             Self::CreateRepoVariable(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let body = args.body.map(|b| serde_json::from_str(&b)).transpose()?;
-                let result = client.create_repo_variable(owner, repo_name, &args.variablename, body).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                let _result = client.create_repo_variable(owner, repo_name, &args.variablename, body).await?;
+                println!("Variable '{}' created.", args.variablename);
                 Ok(())
             }
             Self::UpdateRepoVariable(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let body = args.body.map(|b| serde_json::from_str(&b)).transpose()?;
-                let result = client.update_repo_variable(owner, repo_name, &args.variablename, body).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                let _result = client.update_repo_variable(owner, repo_name, &args.variablename, body).await?;
+                println!("Variable '{}' updated.", args.variablename);
                 Ok(())
             }
             Self::DeleteRepoVariable(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
-                let result = client.delete_repo_variable(owner, repo_name, &args.variablename).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                let _result = client.delete_repo_variable(owner, repo_name, &args.variablename).await?;
+                println!("Variable '{}' deleted.", args.variablename);
                 Ok(())
             }
             Self::DispatchWorkflow(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
                 let body = args.body.map(|b| serde_json::from_str(&b)).transpose()?;
-                let result = client.dispatch_workflow(owner, repo_name, &args.workflowfilename, body).await?;
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                let _result = client.dispatch_workflow(owner, repo_name, &args.workflowfilename, body).await?;
+                println!("Workflow '{}' dispatched.", args.workflowfilename);
                 Ok(())
             }
             Self::ListActivityFeeds(args) => {
