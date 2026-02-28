@@ -3048,7 +3048,11 @@ impl RepositoryCommand {
                         println!("No action runs found.");
                     } else {
                         let mut runs = runs.clone();
-                        runs.reverse();
+                        runs.sort_by(|a, b| {
+                            let a_id = a.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                            let b_id = b.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                            b_id.cmp(&a_id)
+                        });
                         let rows: Vec<Vec<String>> = runs.iter().map(|r| {
                             let status = r.get("status").and_then(|s| s.as_str()).unwrap_or("");
                             let status_icon = match status {
