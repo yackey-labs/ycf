@@ -3040,7 +3040,37 @@ impl RepositoryCommand {
             }
             Self::ListActionRuns(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(args.repo.as_deref())?;
-                let result = client.list_action_runs(owner, repo_name, Some(args.page), Some(args.limit), args.event.as_ref().map(|s| s.split(',').map(|x| x.trim().to_string()).collect()), args.status.as_ref().map(|s| s.split(',').map(|x| x.trim().to_string()).collect()), args.run_number.clone(), args.head_sha.clone()).await?;
+                let event_filter = args.event.as_ref().map(|s| s.split(',').map(|x| x.trim().to_string()).collect());
+                let status_filter = args.status.as_ref().map(|s| s.split(',').map(|x| x.trim().to_string()).collect());
+
+                // The Forgejo API returns runs oldest-first with no sort parameter.
+                // To show newest-first: probe for total count, then fetch the
+                // last two pages (to handle partial last pages), merge, sort by
+                // ID descending, and truncate to the requested limit.
+                let result = if args.page == 1 {
+                    let probe = client.list_action_runs(owner, repo_name, Some(1), Some(1), None, None, None, None).await?;
+                    let total = probe.get("total_count").and_then(|v| v.as_i64()).unwrap_or(0);
+                    if total > 0 {
+                        let last_page = ((total - 1) / args.limit) + 1;
+                        let mut last = client.list_action_runs(owner, repo_name, Some(last_page), Some(args.limit), event_filter.clone(), status_filter.clone(), args.run_number.clone(), args.head_sha.clone()).await?;
+                        // If the last page is partial and there's a previous page, fetch it too
+                        let last_runs = last.get("workflow_runs").and_then(|r| r.as_array()).map(|r| r.len()).unwrap_or(0);
+                        if (last_runs as i64) < args.limit && last_page > 1 {
+                            let prev = client.list_action_runs(owner, repo_name, Some(last_page - 1), Some(args.limit), event_filter, status_filter, args.run_number.clone(), args.head_sha.clone()).await?;
+                            if let (Some(last_arr), Some(prev_arr)) = (
+                                last.get_mut("workflow_runs").and_then(|r| r.as_array_mut()),
+                                prev.get("workflow_runs").and_then(|r| r.as_array()),
+                            ) {
+                                last_arr.extend(prev_arr.iter().cloned());
+                            }
+                        }
+                        last
+                    } else {
+                        probe
+                    }
+                } else {
+                    client.list_action_runs(owner, repo_name, Some(args.page), Some(args.limit), event_filter, status_filter, args.run_number.clone(), args.head_sha.clone()).await?
+                };
                 if args.json {
                     crate::output::print_json(&result);
                 } else if let Some(runs) = result.get("workflow_runs").and_then(|r| r.as_array()) {
@@ -3053,6 +3083,7 @@ impl RepositoryCommand {
                             let b_id = b.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
                             b_id.cmp(&a_id)
                         });
+                        runs.truncate(args.limit as usize);
                         let rows: Vec<Vec<String>> = runs.iter().map(|r| {
                             let status = r.get("status").and_then(|s| s.as_str()).unwrap_or("");
                             let status_icon = match status {
