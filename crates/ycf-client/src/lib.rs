@@ -89,4 +89,28 @@ impl ForgejoClient {
     ) -> Result<Value, ClientError> {
         self.request(Method::DELETE, path, body).await
     }
+
+    /// Like `get()` but returns the response body as plain text instead of parsing JSON.
+    /// Useful for endpoints that return non-JSON content (e.g. log files).
+    pub async fn get_text(&self, path: &str) -> Result<String, ClientError> {
+        let url = format!("{}{}", self.base_url, path);
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", format!("token {}", self.token))
+            .send()
+            .await?;
+        let status = resp.status();
+
+        if !status.is_success() {
+            let message = resp.text().await.unwrap_or_default();
+            return Err(ClientError::Api {
+                status: status.as_u16(),
+                message,
+            });
+        }
+
+        let text = resp.text().await?;
+        Ok(text)
+    }
 }

@@ -34,7 +34,7 @@ pub enum RepositoryCommand {
     /// Get an action run
     #[command(name = "action-run")]
     ActionRun(ActionRunArgs),
-    /// Fetch action run logs via kubectl (reads from Forgejo server pod)
+    /// Fetch action task logs via Forgejo API
     #[command(name = "action-logs")]
     ActionLogs(ActionLogsArgs),
     /// List an repo's actions secrets
@@ -729,12 +729,6 @@ pub struct ActionLogsArgs {
     pub repo: String,
     /// Task ID (from list-action-tasks, the "id" column)
     pub task_id: i64,
-    /// Forgejo pod namespace
-    #[arg(long, default_value = "forgejo")]
-    pub namespace: String,
-    /// Forgejo pod label selector
-    #[arg(long, default_value = "app.kubernetes.io/name=forgejo")]
-    pub pod_selector: String,
     /// Only show last N lines
     #[arg(long)]
     pub tail: Option<usize>,
@@ -3053,6 +3047,8 @@ impl RepositoryCommand {
                     if runs.is_empty() {
                         println!("No action runs found.");
                     } else {
+                        let mut runs = runs.clone();
+                        runs.reverse();
                         let rows: Vec<Vec<String>> = runs.iter().map(|r| {
                             let status = r.get("status").and_then(|s| s.as_str()).unwrap_or("");
                             let status_icon = match status {
@@ -3138,50 +3134,14 @@ impl RepositoryCommand {
             Self::ActionLogs(args) => {
                 let (owner, repo_name) = crate::commands::parse_repo_arg(Some(&args.repo))?;
                 let task_id = args.task_id;
-                let hex_suffix = format!("{:02x}", (task_id & 0xFF) as u8);
-                let log_path = format!("/data/actions_log/{owner}/{repo_name}/{hex_suffix}/{task_id}.log.zst");
 
-                // Find the forgejo pod
-                let pod_output = std::process::Command::new("kubectl")
-                    .args(["-n", &args.namespace, "get", "pods", "-l", &args.pod_selector,
-                           "-o", "jsonpath={.items[0].metadata.name}"])
-                    .output()
-                    .map_err(|e| format!("Failed to run kubectl: {e}"))?;
-                if !pod_output.status.success() {
-                    let err = String::from_utf8_lossy(&pod_output.stderr);
-                    return Err(format!("kubectl get pods failed: {err}").into());
-                }
-                let pod_name = String::from_utf8_lossy(&pod_output.stdout).trim().to_string();
-                if pod_name.is_empty() {
-                    return Err(format!("No Forgejo pod found with selector '{}'", args.pod_selector).into());
-                }
+                let content = client
+                    .get_text(&format!(
+                        "/api/v1/repos/{owner}/{repo_name}/actions/tasks/{task_id}/logs"
+                    ))
+                    .await
+                    .map_err(|e| format!("Failed to fetch task logs: {e}"))?;
 
-                // Copy the zst file from the pod
-                let tmp_zst = format!("/tmp/ycf-{task_id}.log.zst");
-                let tmp_log = format!("/tmp/ycf-{task_id}.log");
-                let cp_output = std::process::Command::new("kubectl")
-                    .args(["-n", &args.namespace, "cp",
-                           &format!("{pod_name}:{log_path}"), &tmp_zst, "-c", "forgejo"])
-                    .stderr(std::process::Stdio::piped())
-                    .output()
-                    .map_err(|e| format!("Failed to run kubectl cp: {e}"))?;
-                let cp_status = cp_output.status;
-                if !cp_status.success() {
-                    return Err(format!("Failed to copy log file. Task ID {task_id} may not exist.\n  Expected path: {log_path}").into());
-                }
-
-                // Decompress with zstd
-                let zstd_status = std::process::Command::new("zstd")
-                    .args(["-d", &tmp_zst, "-o", &tmp_log, "-f", "-q"])
-                    .status()
-                    .map_err(|e| format!("Failed to run zstd: {e}. Is zstd installed?"))?;
-                if !zstd_status.success() {
-                    return Err("Failed to decompress log file".into());
-                }
-
-                // Read and print the log
-                let content = std::fs::read_to_string(&tmp_log)
-                    .map_err(|e| format!("Failed to read log: {e}"))?;
                 let lines: Vec<&str> = content.lines().collect();
                 let start = if let Some(tail) = args.tail {
                     lines.len().saturating_sub(tail)
@@ -3191,10 +3151,6 @@ impl RepositoryCommand {
                 for line in &lines[start..] {
                     println!("{line}");
                 }
-
-                // Cleanup
-                let _ = std::fs::remove_file(&tmp_zst);
-                let _ = std::fs::remove_file(&tmp_log);
 
                 Ok(())
             }

@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+      - name: Build release binary
+        run: cargo build --release -p ycf
+
+      - name: Package binary
+        run: |
+          cp target/release/ycf ycf-linux-amd64
+          chmod +x ycf-linux-amd64
+
+      - name: Create release and upload binary
+        run: |
+          # Create release via Forgejo API
+          RELEASE=$(curl -s -X POST \
+            -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d '{"tag_name": "${{ github.ref_name }}", "name": "${{ github.ref_name }}", "body": "Release ${{ github.ref_name }}"}' \
+            "https://forgejo.yackey.cloud/api/v1/repos/${{ github.repository }}/releases")
+          RELEASE_ID=$(echo "$RELEASE" | jq -r '.id')
+
+          if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "null" ]; then
+            echo "Failed to create release:"
+            echo "$RELEASE"
+            exit 1
+          fi
+
+          # Upload binary as release asset
+          curl -s -X POST \
+            -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" \
+            -F "attachment=@ycf-linux-amd64" \
+            "https://forgejo.yackey.cloud/api/v1/repos/${{ github.repository }}/releases/${RELEASE_ID}/assets?name=ycf-linux-amd64"
