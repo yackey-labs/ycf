@@ -3071,19 +3071,27 @@ impl RepositoryCommand {
                 } else {
                     client.list_action_runs(owner, repo_name, Some(args.page), Some(args.limit), event_filter, status_filter, args.run_number.clone(), args.head_sha.clone()).await?
                 };
+                // Sort runs newest-first and truncate to requested limit
+                let result = if let Some(runs) = result.get("workflow_runs").and_then(|r| r.as_array()) {
+                    let mut runs = runs.clone();
+                    runs.sort_by(|a, b| {
+                        let a_id = a.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let b_id = b.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                        b_id.cmp(&a_id)
+                    });
+                    runs.truncate(args.limit as usize);
+                    let mut result = result;
+                    result["workflow_runs"] = serde_json::Value::Array(runs);
+                    result
+                } else {
+                    result
+                };
                 if args.json {
                     crate::output::print_json(&result);
                 } else if let Some(runs) = result.get("workflow_runs").and_then(|r| r.as_array()) {
                     if runs.is_empty() {
                         println!("No action runs found.");
                     } else {
-                        let mut runs = runs.clone();
-                        runs.sort_by(|a, b| {
-                            let a_id = a.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
-                            let b_id = b.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
-                            b_id.cmp(&a_id)
-                        });
-                        runs.truncate(args.limit as usize);
                         let rows: Vec<Vec<String>> = runs.iter().map(|r| {
                             let status = r.get("status").and_then(|s| s.as_str()).unwrap_or("");
                             let status_icon = match status {
